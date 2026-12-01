@@ -4,7 +4,7 @@ Aplicación de traducción móvil para el trabajo desarrollada con **Rust** y or
 
 ## Idiomas principales soportados
 - 🇪🇸 Español (es)
-- 🇨🇳 Chino (zh)
+- 🇨🇳 Chino (zh) (aun en proceso de pulirse)
 - 🇬🇧 / 🇺🇸 Inglés (en)
 
 ## Arquitectura seleccionada
@@ -44,3 +44,5 @@ npm run tauri android init
 npm run tauri android dev
 ```
 
+
+hice esta app porque mi papá la necesitaba pa la pega uwu
