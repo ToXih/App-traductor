@@ -15,7 +15,13 @@ import {
   Play,
   Languages,
   ChevronDown,
-  Send
+  Send,
+  Menu,
+  Save,
+  Trash2,
+  Calendar,
+  Clock,
+  FolderOpen
 } from "lucide-react";
 
 interface TranslationResponse {
@@ -33,14 +39,32 @@ interface MeetingEntry {
   translatedText: string;
 }
 
+interface SavedMeeting {
+  id: string;
+  name: string;
+  date: string; // ISO string para ordenar
+  displayDate: string;
+  sourceLang: string;
+  targetLang: string;
+  entries: MeetingEntry[];
+}
+
 interface ChatMessage {
   id: string;
-  side: "left" | "right"; // left: Persona A, right: Persona B
+  side: "left" | "right";
   lang: string;
   targetLang: string;
   originalText: string;
   translatedText: string;
   timestamp: string;
+}
+
+interface SavedConversation {
+  id: string;
+  name: string;
+  date: string; // ISO string para ordenar
+  displayDate: string;
+  messages: ChatMessage[];
 }
 
 const LANGUAGES = [
@@ -74,27 +98,14 @@ export default function App() {
   const recognitionMeetingRef = useRef<any>(null);
   const historyBottomRef = useRef<HTMLDivElement>(null);
 
-  // Modo Conversación (Estilo iOS Translate)
-  const [conversationMessages, setConversationMessages] = useState<ChatMessage[]>([
-    {
-      id: "1",
-      side: "right",
-      lang: "en",
-      targetLang: "es",
-      originalText: "So where do you need it right now?",
-      translatedText: "Entonces, ¿dónde lo necesitas ahora mismo?",
-      timestamp: "17:55"
-    },
-    {
-      id: "2",
-      side: "left",
-      lang: "es",
-      targetLang: "en",
-      originalText: "Lo que necesito ahora es que funcione para el trabajo.",
-      translatedText: "What I need now is to work for my job.",
-      timestamp: "17:56"
-    }
-  ]);
+  // Guardado y lista de reuniones
+  const [savedMeetings, setSavedMeetings] = useState<SavedMeeting[]>([]);
+  const [showMeetingDrawer, setShowMeetingDrawer] = useState<boolean>(false);
+  const [meetingSaveModal, setMeetingSaveModal] = useState<boolean>(false);
+  const [meetingNameInput, setMeetingNameInput] = useState<string>("");
+
+  // Modo Conversación
+  const [conversationMessages, setConversationMessages] = useState<ChatMessage[]>([]);
   const [activeSideInput, setActiveSideInput] = useState<"left" | "right" | null>(null);
   const [conversationInputText, setConversationInputText] = useState<string>("");
   const [isConvListening, setIsConvListening] = useState<boolean>(false);
@@ -102,12 +113,28 @@ export default function App() {
   const recognitionConvRef = useRef<any>(null);
   const convBottomRef = useRef<HTMLDivElement>(null);
 
-  // Cargar configuración guardada
+  // Guardado y lista de conversaciones
+  const [savedConversations, setSavedConversations] = useState<SavedConversation[]>([]);
+  const [showConvDrawer, setShowConvDrawer] = useState<boolean>(false);
+  const [convSaveModal, setConvSaveModal] = useState<boolean>(false);
+  const [convNameInput, setConvNameInput] = useState<string>("");
+
+  // Cargar configuración y datos guardados de localStorage
   useEffect(() => {
-    const savedProvider = localStorage.getItem("traductor_provider");
-    const savedKey = localStorage.getItem("traductor_key");
-    if (savedProvider) setProvider(savedProvider);
-    if (savedKey) setApiKey(savedKey);
+    const savedProv = localStorage.getItem("traductor_provider");
+    const savedK = localStorage.getItem("traductor_key");
+    if (savedProv) setProvider(savedProv);
+    if (savedK) setApiKey(savedK);
+
+    try {
+      const storedMeetings = localStorage.getItem("traductor_saved_meetings");
+      if (storedMeetings) setSavedMeetings(JSON.parse(storedMeetings));
+
+      const storedConvs = localStorage.getItem("traductor_saved_conversations");
+      if (storedConvs) setSavedConversations(JSON.parse(storedConvs));
+    } catch (e) {
+      console.error("Error al cargar datos guardados:", e);
+    }
   }, []);
 
   const saveSettings = (newProvider: string, newKey: string) => {
@@ -117,7 +144,19 @@ export default function App() {
     localStorage.setItem("traductor_key", newKey);
   };
 
-  // Traducción unificada (Tauri IPC con fallback directo para navegador)
+  // Guardar reuniones en localStorage
+  const saveMeetingsToStorage = (updated: SavedMeeting[]) => {
+    setSavedMeetings(updated);
+    localStorage.setItem("traductor_saved_meetings", JSON.stringify(updated));
+  };
+
+  // Guardar conversaciones en localStorage
+  const saveConversationsToStorage = (updated: SavedConversation[]) => {
+    setSavedConversations(updated);
+    localStorage.setItem("traductor_saved_conversations", JSON.stringify(updated));
+  };
+
+  // Traducción unificada optimizada con soporte robusto para Chino
   const performTranslation = async (text: string, fromLang: string, toLang: string, context?: string): Promise<string> => {
     if (!text.trim()) return "";
 
@@ -129,16 +168,26 @@ export default function App() {
           target_lang: toLang,
           provider: provider,
           api_key: apiKey ? apiKey : null,
-          context: context || (mode === "conversation" ? "Conversación cara a cara iOS" : undefined),
+          context: context || (mode === "conversation" ? "Conversación cara a cara" : "Reunión de trabajo"),
         },
       });
       return res.translated_text;
     } catch {
-      const res = await fetch(
-        `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${fromLang}|${toLang}`
-      );
-      const json = await res.json();
-      return json.responseData?.translatedText || "Error en traducción";
+      // Fallback web con soporte de idiomas normalizados para API pública
+      const pair = `${fromLang}|${toLang}`;
+      const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${pair}`;
+      
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 6000); // 6s timeout
+
+      try {
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timeoutId);
+        const json = await res.json();
+        return json.responseData?.translatedText || "Traducción no disponible";
+      } catch {
+        return "Error de conexión en traducción";
+      }
     }
   };
 
@@ -173,7 +222,14 @@ export default function App() {
     window.speechSynthesis.speak(utterance);
   };
 
-  // Enviar mensaje en Modo Conversación (ya sea por voz o texto manual)
+  // Mapeo preciso de BCP-47 para SpeechRecognition
+  const getSpeechLangTag = (code: string) => {
+    if (code === "zh") return "cmn-Hans-CN"; // Chino mandarín simplificado oficial
+    if (code === "en") return "en-US";
+    return "es-ES";
+  };
+
+  // Modo Conversación: Enviar mensaje
   const addConversationMessage = async (text: string, side: "left" | "right") => {
     if (!text.trim()) return;
     const from = side === "left" ? sourceLang : targetLang;
@@ -196,23 +252,20 @@ export default function App() {
     setActiveSideInput(null);
     setTimeout(() => convBottomRef.current?.scrollIntoView({ behavior: "smooth" }), 120);
 
-    // Reproducir automáticamente la traducción por voz estilo iOS
     handleSpeech(translated, to);
   };
 
-  // Reconocimiento por voz para Modo Conversación (Estilo botón circular iOS)
+  // Reconocimiento por voz para Modo Conversación
   const toggleConversationMic = (forcedSide?: "left" | "right") => {
     if (isConvListening) {
-      if (recognitionConvRef.current) {
-        recognitionConvRef.current.stop();
-      }
+      if (recognitionConvRef.current) recognitionConvRef.current.stop();
       setIsConvListening(false);
       return;
     }
 
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (!SpeechRecognition) {
-      alert("El reconocimiento por voz no está disponible en este dispositivo.");
+      alert("El reconocimiento por voz no está disponible en este navegador/dispositivo.");
       return;
     }
 
@@ -222,8 +275,7 @@ export default function App() {
 
     const chosenSide = forcedSide || (convListeningSide === "right" ? "right" : "left");
     const langToListen = chosenSide === "left" ? sourceLang : targetLang;
-    const langMap: Record<string, string> = { es: "es-ES", en: "en-US", zh: "zh-CN" };
-    recognition.lang = langMap[langToListen] || "es-ES";
+    recognition.lang = getSpeechLangTag(langToListen);
 
     recognition.onresult = async (event: any) => {
       const transcript = event.results[0][0].transcript;
@@ -232,21 +284,15 @@ export default function App() {
       }
     };
 
-    recognition.onerror = (e: any) => {
-      console.error("Mic error:", e);
-      setIsConvListening(false);
-    };
-
-    recognition.onend = () => {
-      setIsConvListening(false);
-    };
+    recognition.onerror = () => setIsConvListening(false);
+    recognition.onend = () => setIsConvListening(false);
 
     recognitionConvRef.current = recognition;
     recognition.start();
     setIsConvListening(true);
   };
 
-  // Modo Reunión
+  // Modo Reunión: Reconocimiento continuo con vista previa en vivo
   const toggleMeetingRecording = () => {
     if (isMeetingActive) {
       if (recognitionMeetingRef.current) recognitionMeetingRef.current.stop();
@@ -263,8 +309,7 @@ export default function App() {
     const recognition = new SpeechRecognition();
     recognition.continuous = true;
     recognition.interimResults = true;
-    const langMap: Record<string, string> = { es: "es-ES", en: "en-US", zh: "zh-CN" };
-    recognition.lang = langMap[sourceLang] || "es-ES";
+    recognition.lang = getSpeechLangTag(sourceLang);
 
     recognition.onresult = async (event: any) => {
       let interim = "";
@@ -289,7 +334,13 @@ export default function App() {
           interim += textSegment;
         }
       }
-      setLiveTranscript(interim);
+      if (interim) {
+        setLiveTranscript(interim);
+      }
+    };
+
+    recognition.onerror = (e: any) => {
+      console.warn("Meeting Speech Recognition note:", e.error);
     };
 
     recognition.onend = () => {
@@ -303,6 +354,78 @@ export default function App() {
     setIsMeetingActive(true);
   };
 
+  // Guardar Reunión Actual
+  const handleSaveCurrentMeeting = () => {
+    if (meetingHistory.length === 0) {
+      alert("No hay intervenciones para guardar en esta reunión.");
+      return;
+    }
+    const name = meetingNameInput.trim() || `Reunión ${new Date().toLocaleDateString()}`;
+    const newMeeting: SavedMeeting = {
+      id: Date.now().toString(),
+      name,
+      date: new Date().toISOString(),
+      displayDate: new Date().toLocaleString([], { dateStyle: "short", timeStyle: "short" }),
+      sourceLang,
+      targetLang,
+      entries: [...meetingHistory],
+    };
+    const updated = [newMeeting, ...savedMeetings].sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    );
+    saveMeetingsToStorage(updated);
+    setMeetingNameInput("");
+    setMeetingSaveModal(false);
+  };
+
+  // Cargar una reunión guardada
+  const handleLoadMeeting = (m: SavedMeeting) => {
+    setMeetingHistory(m.entries);
+    setSourceLang(m.sourceLang);
+    setTargetLang(m.targetLang);
+    setShowMeetingDrawer(false);
+  };
+
+  // Eliminar una reunión guardada
+  const handleDeleteMeeting = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const updated = savedMeetings.filter((m) => m.id !== id);
+    saveMeetingsToStorage(updated);
+  };
+
+  // Guardar Conversación Actual
+  const handleSaveCurrentConversation = () => {
+    if (conversationMessages.length === 0) {
+      alert("No hay mensajes en la conversación para guardar.");
+      return;
+    }
+    const name = convNameInput.trim() || `Conversación ${new Date().toLocaleDateString()}`;
+    const newConv: SavedConversation = {
+      id: Date.now().toString(),
+      name,
+      date: new Date().toISOString(),
+      displayDate: new Date().toLocaleString([], { dateStyle: "short", timeStyle: "short" }),
+      messages: [...conversationMessages],
+    };
+    const updated = [newConv, ...savedConversations].sort(
+      (a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()
+    );
+    saveConversationsToStorage(updated);
+    setConvNameInput("");
+    setConvSaveModal(false);
+  };
+
+  const handleLoadConversation = (c: SavedConversation) => {
+    setConversationMessages(c.messages);
+    setShowConvDrawer(false);
+  };
+
+  const handleDeleteConversation = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const updated = savedConversations.filter((c) => c.id !== id);
+    saveConversationsToStorage(updated);
+  };
+
   const getLangName = (code: string) => {
     return LANGUAGES.find((l) => l.code === code)?.name || code;
   };
@@ -311,17 +434,67 @@ export default function App() {
     <div className="h-screen bg-black text-white flex flex-col justify-between max-w-md mx-auto select-none overflow-hidden font-sans">
       
       {/* Barra superior estilo iPhone (Status / Top Bar) */}
-      <div className="pt-2 px-5 flex justify-between items-center text-sm font-semibold text-white/90">
-        <span className="text-xs tracking-tight">Traductor</span>
+      <div className="pt-2 px-4 flex justify-between items-center text-sm font-semibold text-white/90 border-b border-white/5 pb-2">
+        <div className="flex items-center gap-2">
+          {/* Botón de 3 líneas (Menú de guardados para Reunión y Conversación) */}
+          {mode === "meeting" && (
+            <button
+              onClick={() => setShowMeetingDrawer(true)}
+              className="p-1.5 rounded-xl bg-neutral-900 border border-white/10 text-cyan-400 hover:text-white"
+              title="Ver reuniones guardadas"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          )}
+
+          {mode === "conversation" && (
+            <button
+              onClick={() => setShowConvDrawer(true)}
+              className="p-1.5 rounded-xl bg-neutral-900 border border-white/10 text-cyan-400 hover:text-white"
+              title="Ver conversaciones guardadas"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+          )}
+
+          <span className="text-xs text-neutral-400 tracking-tight font-normal">Traductor</span>
+        </div>
+
         <h2 className="text-sm font-bold text-white tracking-wide">
           {mode === "conversation" ? "Conversación" : mode === "meeting" ? "Reunión" : "Traducción"}
         </h2>
-        <button
-          onClick={() => setShowSettings(!showSettings)}
-          className="p-1.5 rounded-full bg-neutral-900 text-neutral-400 hover:text-white"
-        >
-          <Settings className="w-4 h-4" />
-        </button>
+
+        <div className="flex items-center gap-1.5">
+          {/* Botón rápido para guardar reunión actual */}
+          {mode === "meeting" && meetingHistory.length > 0 && (
+            <button
+              onClick={() => setMeetingSaveModal(true)}
+              className="p-1.5 rounded-xl bg-neutral-900 border border-emerald-500/30 text-emerald-400 hover:text-emerald-300"
+              title="Guardar acta de reunión"
+            >
+              <Save className="w-4 h-4" />
+            </button>
+          )}
+
+          {/* Botón rápido para guardar conversación actual */}
+          {mode === "conversation" && conversationMessages.length > 0 && (
+            <button
+              onClick={() => setConvSaveModal(true)}
+              className="p-1.5 rounded-xl bg-neutral-900 border border-emerald-500/30 text-emerald-400 hover:text-emerald-300"
+              title="Guardar conversación"
+            >
+              <Save className="w-4 h-4" />
+            </button>
+          )}
+
+          <button
+            onClick={() => setShowSettings(!showSettings)}
+            className="p-1.5 rounded-xl bg-neutral-900 border border-white/10 text-neutral-400 hover:text-white"
+            title="Ajustes de IA"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       {/* Modal / Ajustes de IA */}
@@ -360,52 +533,208 @@ export default function App() {
       )}
 
       {/* ========================================================= */}
+      {/* DRAWER / PANEL: HISTORIAL DE REUNIONES GUARDADAS          */}
+      {/* ========================================================= */}
+      {showMeetingDrawer && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex justify-end">
+          <div className="w-4/5 max-w-xs bg-neutral-900 h-full p-4 flex flex-col justify-between border-l border-white/10 shadow-2xl animate-fade-in">
+            <div className="flex-1 overflow-y-auto flex flex-col gap-3">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                <span className="font-bold text-sm text-white flex items-center gap-1.5">
+                  <FolderOpen className="w-4 h-4 text-cyan-400" /> Reuniones Guardadas
+                </span>
+                <button onClick={() => setShowMeetingDrawer(false)} className="text-neutral-400 hover:text-white">✕</button>
+              </div>
+
+              {savedMeetings.length === 0 ? (
+                <p className="text-xs text-neutral-500 italic py-6 text-center">No hay reuniones archivadas.</p>
+              ) : (
+                savedMeetings.map((item) => (
+                  <div
+                    key={item.id}
+                    onClick={() => handleLoadMeeting(item)}
+                    className="p-2.5 rounded-xl bg-neutral-800/80 hover:bg-neutral-800 border border-white/5 cursor-pointer flex flex-col gap-1 transition-all"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-white truncate">{item.name}</span>
+                      <button
+                        onClick={(e) => handleDeleteMeeting(item.id, e)}
+                        className="text-neutral-500 hover:text-rose-400 p-1"
+                        title="Eliminar reunión"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-neutral-400">
+                      <span className="flex items-center gap-1"><Calendar className="w-3 h-3" /> {item.displayDate}</span>
+                      <span className="text-cyan-400 font-medium">{item.entries.length} frases</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL GUARDAR REUNIÓN */}
+      {meetingSaveModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-xs bg-neutral-900 border border-white/10 rounded-2xl p-4 flex flex-col gap-3 shadow-2xl">
+            <span className="font-bold text-sm text-white">Guardar Acta de Reunión</span>
+            <input
+              type="text"
+              autoFocus
+              value={meetingNameInput}
+              onChange={(e) => setMeetingNameInput(e.target.value)}
+              placeholder="Nombre de la reunión (ej. Proyecto X)..."
+              className="bg-neutral-800 border border-white/10 rounded-xl p-2.5 text-xs text-white outline-none"
+            />
+            <div className="flex gap-2 justify-end pt-1">
+              <button
+                onClick={() => setMeetingSaveModal(false)}
+                className="px-3 py-1.5 text-xs text-neutral-400 hover:text-white"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={handleSaveCurrentMeeting}
+                className="px-3 py-1.5 bg-cyan-500 text-black font-semibold text-xs rounded-xl"
+              >
+                Guardar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* DRAWER / PANEL: HISTORIAL DE CONVERSACIONES GUARDADAS     */}
+      {/* ========================================================= */}
+      {showConvDrawer && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex justify-end">
+          <div className="w-4/5 max-w-xs bg-neutral-900 h-full p-4 flex flex-col justify-between border-l border-white/10 shadow-2xl animate-fade-in">
+            <div className="flex-1 overflow-y-auto flex flex-col gap-3">
+              <div className="flex items-center justify-between border-b border-white/10 pb-2">
+                <span className="font-bold text-sm text-white flex items-center gap-1.5">
+                  <FolderOpen className="w-4 h-4 text-cyan-400" /> Conversaciones
+                </span>
+                <button onClick={() => setShowConvDrawer(false)} className="text-neutral-400 hover:text-white">✕</button>
+              </div>
+
+              {savedConversations.length === 0 ? (
+                <p className="text-xs text-neutral-500 italic py-6 text-center">No hay conversaciones guardadas.</p>
+              ) : (
+                savedConversations.map((item) => (
+                  <div
+                    key={item.id}
+                    onClick={() => handleLoadConversation(item)}
+                    className="p-2.5 rounded-xl bg-neutral-800/80 hover:bg-neutral-800 border border-white/5 cursor-pointer flex flex-col gap-1 transition-all"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-semibold text-white truncate">{item.name}</span>
+                      <button
+                        onClick={(e) => handleDeleteConversation(item.id, e)}
+                        className="text-neutral-500 hover:text-rose-400 p-1"
+                        title="Eliminar"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    <div className="flex items-center justify-between text-[10px] text-neutral-400">
+                      <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {item.displayDate}</span>
+                      <span className="text-cyan-400 font-medium">{item.messages.length} msgs</span>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL GUARDAR CONVERSACIÓN */}
+      {convSaveModal && (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="w-full max-w-xs bg-neutral-900 border border-white/10 rounded-2xl p-4 flex flex-col gap-3 shadow-2xl">
+            <span className="font-bold text-sm text-white">Guardar Conversación</span>
+            <input
+              type="text"
+              autoFocus
+              value={convNameInput}
+              onChange={(e) => setConvNameInput(e.target.value)}
+              placeholder="Nombre (ej. Charla con proveedor)..."
+              className="bg-neutral-800 border border-white/10 rounded-xl p-2.5 text-xs text-white outline-none"
+            />
+            <div className="flex gap-2 justify-end pt-1">
+              <button
+                onClick={() => setConvSaveModal(false)}
+                className="px-3 py-1.5 text-xs text-neutral-400 hover:text-white"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={handleSaveCurrentConversation}
+                className="px-3 py-1.5 bg-cyan-500 text-black font-semibold text-xs rounded-xl"
+              >
+                Guardar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
       {/* MODO 1: CONVERSACIÓN ESTILO IPHONE TRANSLATE             */}
       {/* ========================================================= */}
       {mode === "conversation" && (
         <div className="flex-1 flex flex-col justify-between px-3 pt-2 pb-1 min-h-0">
           
-          {/* Feed de burbujas tipo chat iPhone */}
+          {/* Feed de burbujas tipo chat */}
           <div className="flex-1 overflow-y-auto px-1 py-2 flex flex-col gap-4">
-            {conversationMessages.map((msg) => {
-              const isRight = msg.side === "right";
-              return (
-                <div
-                  key={msg.id}
-                  className={`flex items-center gap-2 max-w-[88%] ${isRight ? "self-end flex-row-reverse" : "self-start flex-row"}`}
-                >
-                  {/* Botón de reproducción azul circular estilo iOS */}
-                  <button
-                    onClick={() => handleSpeech(msg.translatedText, msg.targetLang)}
-                    className="w-8 h-8 rounded-full bg-cyan-500 hover:bg-cyan-400 active:scale-90 transition-all flex items-center justify-center text-black flex-shrink-0 shadow-md shadow-cyan-500/20"
-                    title="Reproducir traducción"
+            {conversationMessages.length === 0 ? (
+              <div className="m-auto text-center p-6 text-neutral-500 text-xs flex flex-col items-center">
+                <Users className="w-8 h-8 mb-2 opacity-30 text-cyan-400" />
+                <p className="font-semibold text-neutral-400">Conversación Vacía</p>
+                <p className="mt-1">Selecciona el idioma de cada persona abajo, presiona el micrófono o toca para escribir.</p>
+              </div>
+            ) : (
+              conversationMessages.map((msg) => {
+                const isRight = msg.side === "right";
+                return (
+                  <div
+                    key={msg.id}
+                    className={`flex items-center gap-2 max-w-[88%] ${isRight ? "self-end flex-row-reverse" : "self-start flex-row"}`}
                   >
-                    <Play className="w-3.5 h-3.5 fill-black ml-0.5" />
-                  </button>
+                    {/* Botón de reproducción */}
+                    <button
+                      onClick={() => handleSpeech(msg.translatedText, msg.targetLang)}
+                      className="w-8 h-8 rounded-full bg-cyan-500 hover:bg-cyan-400 active:scale-90 transition-all flex items-center justify-center text-black flex-shrink-0 shadow-md shadow-cyan-500/20"
+                      title="Reproducir traducción"
+                    >
+                      <Play className="w-3.5 h-3.5 fill-black ml-0.5" />
+                    </button>
 
-                  {/* Burbuja estilo iOS Translate */}
-                  <div className="bg-[#1c1c1e] border border-white/5 rounded-3xl p-4 shadow-xl flex flex-col gap-2">
-                    {/* Texto Original */}
-                    <p className="text-[15px] font-semibold text-white leading-snug">
-                      {msg.originalText}
-                    </p>
-                    {/* Línea divisoria sutil */}
-                    <div className="h-[1px] bg-white/10 w-full" />
-                    {/* Texto Traducido en Cyan/Celeste iOS */}
-                    <p className="text-[15px] font-bold text-cyan-400 leading-snug">
-                      {msg.translatedText}
-                    </p>
+                    {/* Burbuja */}
+                    <div className="bg-[#1c1c1e] border border-white/5 rounded-3xl p-4 shadow-xl flex flex-col gap-2">
+                      <p className="text-[15px] font-semibold text-white leading-snug">
+                        {msg.originalText}
+                      </p>
+                      <div className="h-[1px] bg-white/10 w-full" />
+                      <p className="text-[15px] font-bold text-cyan-400 leading-snug">
+                        {msg.translatedText}
+                      </p>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
             <div ref={convBottomRef} />
           </div>
 
-          {/* Cajas de entrada inferior de los dos idiomas estilo iOS */}
+          {/* Cajas de entrada inferior de los dos idiomas */}
           <div className="pt-2 pb-1 flex flex-col gap-2">
             
-            {/* Si está activo el teclado manual para un lado */}
             {activeSideInput && (
               <div className="flex gap-2 bg-[#1c1c1e] p-2 rounded-2xl border border-white/10 items-center animate-fade-in">
                 <input
@@ -434,46 +763,83 @@ export default function App() {
               </div>
             )}
 
-            {/* Selector interactivo de Idiomas inferiores (lado izquierdo y derecho) */}
-            <div className="flex justify-between items-end gap-3 px-1">
+            {/* Selector interactivo de Idiomas inferiores */}
+            <div className="flex justify-between items-center gap-2 px-1">
               
               {/* Lado izquierdo (Persona A) */}
               <div
-                onClick={() => {
-                  setActiveSideInput("left");
-                  setConvListeningSide("left");
-                }}
-                className={`flex-1 bg-[#1c1c1e] hover:bg-[#252528] active:scale-[0.98] transition-all p-3 rounded-2xl border cursor-pointer ${
+                className={`flex-1 min-w-0 bg-[#1c1c1e] hover:bg-[#252528] transition-all p-3 rounded-2xl border ${
                   activeSideInput === "left" ? "border-cyan-500" : "border-white/5"
                 }`}
               >
                 <div className="flex items-center justify-between text-neutral-400 text-xs font-medium mb-1">
-                  <span>{getLangName(sourceLang)}</span>
-                  <ChevronDown className="w-3.5 h-3.5" />
+                  <select
+                    value={sourceLang}
+                    onChange={(e) => setSourceLang(e.target.value)}
+                    className="bg-transparent text-xs font-semibold text-white outline-none cursor-pointer w-full truncate"
+                  >
+                    {LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code} className="bg-neutral-900 text-white">
+                        {l.flag} {l.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 pointer-events-none flex-shrink-0" />
                 </div>
-                <p className="text-neutral-500 text-sm font-semibold">Introducir texto</p>
+                <p
+                  onClick={() => {
+                    setActiveSideInput("left");
+                    setConvListeningSide("left");
+                  }}
+                  className="text-neutral-400 hover:text-white text-sm font-semibold cursor-pointer truncate"
+                >
+                  Introducir texto...
+                </p>
               </div>
+
+              {/* Botón para intercambiar idiomas en Conversación */}
+              <button
+                onClick={handleSwap}
+                className="p-2.5 bg-[#1c1c1e] hover:bg-[#252528] active:scale-95 transition-all text-cyan-400 rounded-xl border border-white/10 flex-shrink-0"
+                title="Intercambiar idiomas"
+              >
+                <ArrowLeftRight className="w-4 h-4" />
+              </button>
 
               {/* Lado derecho (Persona B) */}
               <div
-                onClick={() => {
-                  setActiveSideInput("right");
-                  setConvListeningSide("right");
-                }}
-                className={`flex-1 bg-[#1c1c1e] hover:bg-[#252528] active:scale-[0.98] transition-all p-3 rounded-2xl border cursor-pointer text-right ${
+                className={`flex-1 min-w-0 bg-[#1c1c1e] hover:bg-[#252528] transition-all p-3 rounded-2xl border text-right ${
                   activeSideInput === "right" ? "border-cyan-500" : "border-white/5"
                 }`}
               >
                 <div className="flex items-center justify-between text-neutral-400 text-xs font-medium mb-1 flex-row-reverse">
-                  <span>{getLangName(targetLang)}</span>
-                  <ChevronDown className="w-3.5 h-3.5" />
+                  <select
+                    value={targetLang}
+                    onChange={(e) => setTargetLang(e.target.value)}
+                    className="bg-transparent text-xs font-semibold text-cyan-400 outline-none cursor-pointer text-right w-full truncate"
+                  >
+                    {LANGUAGES.map((l) => (
+                      <option key={l.code} value={l.code} className="bg-neutral-900 text-white">
+                        {l.flag} {l.name}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown className="w-3.5 h-3.5 pointer-events-none flex-shrink-0" />
                 </div>
-                <p className="text-neutral-500 text-sm font-semibold">Enter text</p>
+                <p
+                  onClick={() => {
+                    setActiveSideInput("right");
+                    setConvListeningSide("right");
+                  }}
+                  className="text-neutral-400 hover:text-white text-sm font-semibold cursor-pointer truncate"
+                >
+                  Enter text...
+                </p>
               </div>
             </div>
 
-            {/* Gran botón central circular de Micrófono iOS (Cyan) */}
-            <div className="flex justify-center items-center py-2">
+            {/* Botón central circular de Micrófono y botón Limpiar */}
+            <div className="relative flex justify-center items-center py-2">
               <button
                 onClick={() => toggleConversationMic()}
                 className={`w-16 h-16 rounded-full flex items-center justify-center transition-all shadow-xl active:scale-95 ${
@@ -485,6 +851,20 @@ export default function App() {
               >
                 <Mic className="w-7 h-7 stroke-[2.5]" />
               </button>
+
+              <button
+                onClick={() => {
+                  setConversationMessages([]);
+                  setConversationInputText("");
+                  setActiveSideInput(null);
+                }}
+                disabled={conversationMessages.length === 0}
+                className="absolute right-1 flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#1c1c1e] hover:bg-[#252528] border border-white/10 text-xs font-semibold text-neutral-300 hover:text-rose-400 disabled:opacity-30 disabled:pointer-events-none transition-all"
+                title="Limpiar conversación"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Limpiar
+              </button>
             </div>
           </div>
         </div>
@@ -495,28 +875,85 @@ export default function App() {
       {/* ========================================================= */}
       {mode === "meeting" && (
         <div className="flex-1 flex flex-col justify-between p-4 min-h-0">
-          <div className="flex items-center justify-between p-3 rounded-2xl bg-[#1c1c1e] border border-white/5">
-            <div className="flex items-center gap-2">
-              <div className={`w-3 h-3 rounded-full ${isMeetingActive ? "bg-red-500 animate-ping" : "bg-neutral-600"}`} />
-              <span className="text-xs font-semibold">
-                {isMeetingActive ? "Escuchando y traduciendo reunión..." : "Micrófono en pausa"}
-              </span>
+          
+          {/* Selector de idiomas para la reunión */}
+          <div className="bg-[#1c1c1e] border border-white/5 rounded-2xl p-2 mb-2 flex items-center justify-between">
+            <div className="flex flex-col">
+              <span className="text-[10px] text-neutral-400 font-medium px-1">IDIOMA HABLADO</span>
+              <select
+                value={sourceLang}
+                onChange={(e) => setSourceLang(e.target.value)}
+                className="bg-transparent text-xs font-semibold text-white outline-none cursor-pointer p-1"
+              >
+                {LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code} className="bg-neutral-900 text-white">
+                    {l.flag} {l.name}
+                  </option>
+                ))}
+              </select>
             </div>
+
             <button
-              onClick={toggleMeetingRecording}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold ${
-                isMeetingActive ? "bg-rose-600 text-white" : "bg-emerald-600 text-white"
-              }`}
+              onClick={handleSwap}
+              className="p-2 bg-neutral-800 text-cyan-400 rounded-xl hover:bg-neutral-700 active:scale-95 transition-all"
+              title="Intercambiar idiomas"
             >
-              {isMeetingActive ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-              {isMeetingActive ? "Detener" : "Iniciar"}
+              <ArrowLeftRight className="w-4 h-4" />
             </button>
+
+            <div className="flex flex-col items-end">
+              <span className="text-[10px] text-neutral-400 font-medium px-1">TRADUCIR A</span>
+              <select
+                value={targetLang}
+                onChange={(e) => setTargetLang(e.target.value)}
+                className="bg-transparent text-xs font-semibold text-cyan-400 outline-none cursor-pointer p-1 text-right"
+              >
+                {LANGUAGES.map((l) => (
+                  <option key={l.code} value={l.code} className="bg-neutral-900 text-white">
+                    {l.flag} {l.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
+          <div className="flex items-center justify-between gap-2 p-3 rounded-2xl bg-[#1c1c1e] border border-white/5">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className={`w-3 h-3 rounded-full flex-shrink-0 ${isMeetingActive ? "bg-red-500 animate-ping" : "bg-neutral-600"}`} />
+              <span className="text-xs font-semibold truncate">
+                {isMeetingActive ? `Escuchando en ${getLangName(sourceLang)}...` : "Micrófono en pausa"}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 flex-shrink-0">
+              <button
+                onClick={() => {
+                  setMeetingHistory([]);
+                  setLiveTranscript("");
+                }}
+                disabled={meetingHistory.length === 0 && !liveTranscript}
+                className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-semibold text-neutral-300 hover:text-rose-400 disabled:opacity-30 disabled:pointer-events-none transition-all"
+                title="Limpiar reunión"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Limpiar
+              </button>
+              <button
+                onClick={toggleMeetingRecording}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold ${
+                  isMeetingActive ? "bg-rose-600 text-white" : "bg-emerald-600 text-white"
+                }`}
+              >
+                {isMeetingActive ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                {isMeetingActive ? "Detener" : "Iniciar"}
+              </button>
+            </div>
+          </div>
+
+          {/* Vista previa en vivo (ahora con soporte BCP-47 para chino mandarín) */}
           {liveTranscript && (
             <div className="my-2 p-2 rounded-xl bg-cyan-950/40 border border-cyan-800/40 text-xs text-cyan-300 italic flex items-center gap-2">
-              <Radio className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
-              <span>Detectando: "{liveTranscript}"</span>
+              <Radio className="w-3.5 h-3.5 text-cyan-400 animate-pulse flex-shrink-0" />
+              <span className="truncate">Detectando ({getLangName(sourceLang)}): "{liveTranscript}"</span>
             </div>
           )}
 
@@ -549,7 +986,6 @@ export default function App() {
       {/* ========================================================= */}
       {mode === "normal" && (
         <div className="flex-1 flex flex-col justify-between p-4 min-h-0">
-          {/* Selector de Idiomas */}
           <div className="bg-[#1c1c1e] border border-white/5 rounded-2xl p-2 flex items-center justify-between">
             <select
               value={sourceLang}
@@ -570,7 +1006,6 @@ export default function App() {
             </select>
           </div>
 
-          {/* Entrada de texto */}
           <div className="my-3 flex-1 flex flex-col gap-3">
             <div className="bg-[#1c1c1e] border border-white/5 rounded-2xl p-3 flex flex-col h-36">
               <textarea
@@ -614,10 +1049,9 @@ export default function App() {
       )}
 
       {/* ========================================================= */}
-      {/* BARRA INFERIOR DE NAVEGACIÓN ESTILO IPHONE (BOTTOM TABS)  */}
+      {/* BARRA INFERIOR DE NAVEGACIÓN ESTILO IPHONE                */}
       {/* ========================================================= */}
       <nav className="bg-[#161618] border-t border-white/5 px-6 py-2 flex justify-around items-center rounded-t-3xl shadow-2xl">
-        {/* Tab Traducir (Normal) */}
         <button
           onClick={() => setMode("normal")}
           className={`flex flex-col items-center gap-1 transition-all ${
@@ -628,7 +1062,6 @@ export default function App() {
           <span className="text-[10px] font-medium tracking-tight">Traducir</span>
         </button>
 
-        {/* Tab Conversación (Destacado iPhone) */}
         <button
           onClick={() => setMode("conversation")}
           className={`flex flex-col items-center gap-1 transition-all ${
@@ -641,7 +1074,6 @@ export default function App() {
           <span className="text-[10px] font-bold tracking-tight">Conversación</span>
         </button>
 
-        {/* Tab Reunión */}
         <button
           onClick={() => setMode("meeting")}
           className={`flex flex-col items-center gap-1 transition-all ${
